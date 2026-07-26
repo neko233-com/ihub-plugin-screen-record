@@ -1,0 +1,25 @@
+{
+  "$schema": "https://ihub.dev/schemas/plugin-manifest-v1.json",
+  "schemaVersion": 1,
+  "id": "ihub-plugin-screen-record",
+  "name": "Screen Recorder",
+  "version": "1.0.0",
+  "description": "A self-contained local WebM screen recorder that asks for display consent only after you click Start.",
+  "author": "iHub",
+  "license": "MIT",
+  "repository": "https://github.com/neko233-com/ihub-plugin-screen-record",
+  "engines": { "ihub": ">=0.1.0", "api": "^1.0.0" },
+  "entry": { "frontend": "dist/index.html" },
+  "activationEvents": ["onCommand:open-screen-recorder"],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open-screen-recorder",
+        "title": "Open Screen Recorder",
+        "subtitle": "Record a selected display locally as WebM",
+        "keywords": ["record", "screen", "window", "display", "webm", "video"]
+      }
+    ]
+  },
+  "permissions": {}
+}

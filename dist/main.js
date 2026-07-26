@@ -1,0 +1,362 @@
+"use strict";
+const PLUGIN_ID = "ihub-plugin-screen-record";
+const FRAME_REQUEST_CHANNEL = "ihub-plugin-bridge/v1";
+const FRAME_RESPONSE_CHANNEL = "ihub-host-bridge/v1";
+function requiredElement(id) {
+    const element = document.getElementById(id);
+    if (!element) {
+        throw new Error(`Missing Screen Recorder element: #${id}`);
+    }
+    return element;
+}
+function isRecord(value) {
+    return Boolean(value) && typeof value === "object";
+}
+const startButton = requiredElement("start");
+const stopButton = requiredElement("stop");
+const downloadButton = requiredElement("download");
+const discardButton = requiredElement("discard");
+const frameRate = requiredElement("frame-rate");
+const includeSystemAudio = requiredElement("include-system-audio");
+const includeMicrophone = requiredElement("include-microphone");
+const preview = requiredElement("preview");
+const emptyPreview = requiredElement("empty-preview");
+const liveBadge = requiredElement("live-badge");
+const state = requiredElement("recording-state");
+const elapsed = requiredElement("elapsed");
+const recordingSize = requiredElement("recording-size");
+const recordingFormat = requiredElement("recording-format");
+let session = null;
+let isRequestingPermission = false;
+let isStopping = false;
+let timer = null;
+let startedAt = 0;
+let recordingUrl = null;
+let recordingBlob = null;
+let lifecycleSequence = 0;
+function setState(message, tone = "ready") {
+    state.textContent = message;
+    state.dataset.state = tone;
+}
+function formatDuration(milliseconds) {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1_000));
+    const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, "0");
+    const seconds = (totalSeconds % 60).toString().padStart(2, "0");
+    return `${minutes}:${seconds}`;
+}
+function formatBytes(bytes) {
+    if (bytes < 1_024) {
+        return `${bytes} B`;
+    }
+    if (bytes < 1_024 * 1_024) {
+        return `${(bytes / 1_024).toFixed(1)} KB`;
+    }
+    return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
+}
+function setLive(active) {
+    liveBadge.dataset.active = String(active);
+}
+function updateControls() {
+    const active = session !== null;
+    startButton.disabled = active || isRequestingPermission;
+    stopButton.disabled = !active || isStopping;
+    frameRate.disabled = active || isRequestingPermission;
+    includeSystemAudio.disabled = active || isRequestingPermission;
+    includeMicrophone.disabled = active || isRequestingPermission;
+    downloadButton.disabled = !recordingBlob;
+    discardButton.disabled = !recordingBlob;
+}
+function stopTimer() {
+    if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+    }
+}
+function startTimer() {
+    stopTimer();
+    elapsed.textContent = "00:00";
+    timer = window.setInterval(() => {
+        elapsed.textContent = formatDuration(Date.now() - startedAt);
+    }, 250);
+}
+function stopTracks(stream) {
+    stream?.getTracks().forEach((track) => track.stop());
+}
+function revokeRecordingUrl() {
+    if (recordingUrl) {
+        URL.revokeObjectURL(recordingUrl);
+        recordingUrl = null;
+    }
+}
+function clearPreview() {
+    preview.pause();
+    preview.srcObject = null;
+    preview.removeAttribute("src");
+    preview.load();
+    emptyPreview.hidden = false;
+}
+function resetRecording() {
+    revokeRecordingUrl();
+    recordingBlob = null;
+    recordingSize.textContent = "尚无文件";
+    recordingFormat.textContent = "WebM";
+    updateControls();
+}
+function preferredMimeType() {
+    if (typeof MediaRecorder === "undefined") {
+        throw new Error("此 WebView 不支持 MediaRecorder，无法创建 WebM 录制。");
+    }
+    const mimeType = [
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm",
+    ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    if (!mimeType) {
+        throw new Error("此 WebView 不支持 WebM MediaRecorder，无法安全创建本插件承诺的 WebM 文件。");
+    }
+    return mimeType;
+}
+function makeRecorder(stream) {
+    const mimeType = preferredMimeType();
+    return new MediaRecorder(stream, { mimeType });
+}
+async function createRecordingStream(displayStream, microphoneStream) {
+    const videoTracks = displayStream.getVideoTracks();
+    const audioTracks = [...displayStream.getAudioTracks(), ...(microphoneStream?.getAudioTracks() ?? [])];
+    if (videoTracks.length === 0) {
+        throw new Error("没有收到可录制的视频轨道。");
+    }
+    if (audioTracks.length === 0) {
+        return { stream: new MediaStream(videoTracks), audioContext: null };
+    }
+    // A MediaRecorder may ignore additional audio tracks. Mix display audio and
+    // microphone into one track when AudioContext is available; fall back to the
+    // browser's native multi-track behavior if it is not.
+    let audioContext = null;
+    try {
+        audioContext = new AudioContext();
+        const destination = audioContext.createMediaStreamDestination();
+        for (const track of audioTracks) {
+            audioContext.createMediaStreamSource(new MediaStream([track])).connect(destination);
+        }
+        await audioContext.resume();
+        return {
+            stream: new MediaStream([...videoTracks, ...destination.stream.getAudioTracks()]),
+            audioContext,
+        };
+    }
+    catch {
+        void audioContext?.close();
+        return { stream: new MediaStream([...videoTracks, ...audioTracks]), audioContext: null };
+    }
+}
+function attachPreview(stream) {
+    emptyPreview.hidden = true;
+    preview.removeAttribute("src");
+    preview.srcObject = stream;
+    preview.muted = true;
+    preview.controls = false;
+    void preview.play().catch(() => {
+        // A muted local preview may still require a user gesture in some WebViews.
+    });
+}
+function disposeSessionStreams(current) {
+    stopTracks(current.displayStream);
+    stopTracks(current.microphoneStream);
+    current.recordingStream.getAudioTracks().forEach((track) => track.stop());
+    void current.audioContext?.close();
+}
+function finalizeRecording(current) {
+    if (session !== current) {
+        return;
+    }
+    stopTimer();
+    disposeSessionStreams(current);
+    session = null;
+    isStopping = false;
+    setLive(false);
+    const type = current.recorder.mimeType || "video/webm";
+    const blob = new Blob(current.chunks, { type });
+    if (blob.size === 0) {
+        clearPreview();
+        setState("录制没有生成可下载的数据。请重新开始并确认浏览器允许共享。", "error");
+        updateControls();
+        return;
+    }
+    resetRecording();
+    recordingBlob = blob;
+    recordingUrl = URL.createObjectURL(blob);
+    preview.srcObject = null;
+    preview.src = recordingUrl;
+    preview.muted = false;
+    preview.controls = true;
+    emptyPreview.hidden = true;
+    recordingSize.textContent = formatBytes(blob.size);
+    recordingFormat.textContent = "WebM";
+    void preview.play().catch(() => undefined);
+    setState("录制已结束。文件仅在当前页面内存中，点击“下载 WebM”保存。", "success");
+    updateControls();
+}
+function stopRecording(reason = "正在结束录制…") {
+    if (!session || isStopping) {
+        return;
+    }
+    isStopping = true;
+    setState(reason, "recording");
+    updateControls();
+    if (session.recorder.state !== "inactive") {
+        session.recorder.stop();
+    }
+    else {
+        finalizeRecording(session);
+    }
+}
+async function startRecording() {
+    if (session || isRequestingPermission) {
+        return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+        setState("此 WebView 不支持 getDisplayMedia，无法请求屏幕共享。", "error");
+        return;
+    }
+    isRequestingPermission = true;
+    setState("正在等待你在系统共享选择器中选择内容…", "ready");
+    updateControls();
+    let displayStream = null;
+    let microphoneStream = null;
+    let recordingStream = null;
+    let audioContext = null;
+    let current = null;
+    try {
+        const fps = Number(frameRate.value);
+        // This call is deliberately inside the click-driven handler. Nothing asks
+        // the browser for display capture during load, search, or command routing.
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: fps } },
+            audio: includeSystemAudio.checked,
+        });
+        if (includeMicrophone.checked) {
+            if (!navigator.mediaDevices.getUserMedia) {
+                throw new Error("此 WebView 不支持麦克风采集。");
+            }
+            microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        const bundle = await createRecordingStream(displayStream, microphoneStream);
+        recordingStream = bundle.stream;
+        audioContext = bundle.audioContext;
+        const recorder = makeRecorder(recordingStream);
+        current = {
+            displayStream,
+            microphoneStream,
+            recordingStream,
+            audioContext,
+            recorder,
+            chunks: [],
+        };
+        recorder.addEventListener("dataavailable", (event) => {
+            if (event.data.size > 0) {
+                current?.chunks.push(event.data);
+            }
+        });
+        recorder.addEventListener("error", () => {
+            setState("录制器发生错误，正在尝试收尾已录制的数据。", "error");
+            stopRecording("录制器发生错误，正在收尾…");
+        });
+        recorder.addEventListener("stop", () => {
+            if (current) {
+                finalizeRecording(current);
+            }
+        }, { once: true });
+        displayStream.getVideoTracks()[0]?.addEventListener("ended", () => stopRecording("共享已结束，正在完成录制…"), { once: true });
+        resetRecording();
+        session = current;
+        attachPreview(displayStream);
+        startedAt = Date.now();
+        recorder.start(1_000);
+        startTimer();
+        setLive(true);
+        setState("正在录制。停止或结束系统共享后会自动收尾。", "recording");
+    }
+    catch (error) {
+        if (current && session === current) {
+            session = null;
+            disposeSessionStreams(current);
+        }
+        else {
+            stopTracks(displayStream);
+            stopTracks(microphoneStream);
+            recordingStream?.getAudioTracks().forEach((track) => track.stop());
+            void audioContext?.close();
+        }
+        clearPreview();
+        const message = error instanceof Error ? error.message : String(error);
+        setState(`未开始录制：${message}`, "error");
+    }
+    finally {
+        isRequestingPermission = false;
+        updateControls();
+    }
+}
+function downloadRecording() {
+    if (!recordingBlob || !recordingUrl) {
+        setState("还没有可下载的录制文件。", "error");
+        return;
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const link = document.createElement("a");
+    link.href = recordingUrl;
+    link.download = `ihub-screen-recording-${stamp}.webm`;
+    link.style.display = "none";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setState("已请求浏览器下载本地 WebM 文件。", "success");
+}
+function discardRecording() {
+    if (session) {
+        setState("请先停止当前录制，再丢弃文件。", "error");
+        return;
+    }
+    resetRecording();
+    clearPreview();
+    elapsed.textContent = "00:00";
+    setState("已丢弃本地录制文件。尚未请求任何新的共享权限。");
+}
+function callHostLifecycle(method) {
+    if (window.parent === window) {
+        return;
+    }
+    window.parent.postMessage({
+        channel: FRAME_REQUEST_CHANNEL,
+        type: "call",
+        id: `screen-recorder-${Date.now().toString(36)}-${(lifecycleSequence++).toString(36)}`,
+        request: { pluginId: PLUGIN_ID, method, params: {} },
+    }, "*");
+}
+window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || !isRecord(event.data)) {
+        return;
+    }
+    const message = event.data;
+    if (message.channel === FRAME_RESPONSE_CHANNEL &&
+        message.type === "event" &&
+        message.name === `ihub://plugin/${PLUGIN_ID}/command`) {
+        startButton.focus();
+        setState("已从命令面板打开。点击“开始录制”后才会请求系统共享权限。");
+    }
+});
+startButton.addEventListener("click", () => void startRecording());
+stopButton.addEventListener("click", () => stopRecording());
+downloadButton.addEventListener("click", downloadRecording);
+discardButton.addEventListener("click", discardRecording);
+window.addEventListener("pagehide", () => {
+    stopTimer();
+    if (session) {
+        disposeSessionStreams(session);
+        session = null;
+    }
+    revokeRecordingUrl();
+    callHostLifecycle("lifecycle.dispose");
+});
+updateControls();
+callHostLifecycle("lifecycle.ready");
