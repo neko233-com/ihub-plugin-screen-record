@@ -1,16 +1,15 @@
 {
   "name": "ihub-plugin-screen-record",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "A consent-first local WebM screen recorder plugin for iHub.",
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",
-    "build": "pnpm run check && node scripts/build.mjs",
+    "build": "pnpm run check && node scripts/build.mjs && tsc -p tsconfig.build.json",
     "verify": "pnpm run build && node scripts/verify-dist.mjs"
   },
   "devDependencies": {
-    "esbuild": "0.28.1",
     "typescript": "7.0.2"
   },
   "packageManager": "pnpm@11.9.0"

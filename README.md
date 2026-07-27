@@ -19,6 +19,7 @@ src/index.html        # 审阅友好的静态离线界面源
 src/main.ts           # TypeScript 录制逻辑
 scripts/build.mjs     # 从 src/ 重建提交的 dist/ 发布物
 scripts/verify-dist.mjs
+tsconfig.build.json   # TypeScript 生成浏览器 main.js（无 bundler 安装钩子）
 dist/index.html       # 已提交、可被 iHub 直接加载的离线界面
 dist/main.js          # 已提交、无运行时依赖的浏览器 bundle
 README.md
@@ -45,4 +46,4 @@ pnpm run verify
 4. 点击 **停止**，或直接停止系统共享。
 5. 录制结束后点击 **下载 WebM**，或丢弃内存中的文件。
 
-从插件中心导入 `neko233-com/ihub-plugin-screen-record@v1.0.1`，对应已发布的 [`v1.0.1`](https://github.com/neko233-com/ihub-plugin-screen-record/tree/v1.0.1) 源码标签。分发锁必须记录该标签解析出的提交和 SHA-256 值；不要将本插件描述为包含 FFmpeg、MP4 转码或原生录屏能力。
+从插件中心导入 `neko233-com/ihub-plugin-screen-record@v1.0.2`，对应已发布的 [`v1.0.2`](https://github.com/neko233-com/ihub-plugin-screen-record/tree/v1.0.2) 源码标签。分发锁必须记录该标签解析出的提交和 SHA-256 值；不要将本插件描述为包含 FFmpeg、MP4 转码或原生录屏能力。
