@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="A self-contained local WebM screen recorder for iHub."
+    />
+    <title>屏幕录制 · iHub</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #0b0d10;
+        color: #edf3f0;
+        --canvas: #0b0d10;
+        --surface: rgba(22, 27, 31, 0.96);
+        --surface-soft: rgba(30, 36, 41, 0.82);
+        --line: rgba(218, 237, 228, 0.13);
+        --muted: #99a9a2;
+        --accent: #75e3a3;
+        --accent-ink: #092313;
+        --danger: #ff7586;
+        --danger-ink: #330b12;
+        --warning: #ffca73;
+      }
+
+      * { box-sizing: border-box; }
+      html { min-width: 320px; background: var(--canvas); }
+      body {
+        min-height: 100vh;
+        margin: 0;
+        background:
+          radial-gradient(circle at 8% -15%, rgba(77, 211, 142, 0.17), transparent 31rem),
+          radial-gradient(circle at 100% 0%, rgba(124, 171, 238, 0.1), transparent 25rem),
+          var(--canvas);
+      }
+      button, input, select { font: inherit; }
+      button { cursor: pointer; }
+      button:disabled { cursor: not-allowed; opacity: 0.48; transform: none !important; }
+      button:focus-visible, input:focus-visible, select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+
+      .app { width: min(980px, calc(100% - 32px)); margin: 0 auto; padding: 30px 0 24px; }
+      .eyebrow { color: #9df1bd; font-size: 0.69rem; font-weight: 800; letter-spacing: 0.15em; }
+      .hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
+      h1 { margin: 7px 0 0; font-size: clamp(1.82rem, 4vw, 2.6rem); letter-spacing: -0.055em; }
+      .lede { max-width: 43rem; margin: 10px 0 0; color: var(--muted); line-height: 1.56; }
+      .offline {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
+        padding: 9px 11px;
+        border: 1px solid rgba(117, 227, 163, 0.25);
+        border-radius: 999px;
+        color: #b2f4cb;
+        background: rgba(25, 83, 51, 0.22);
+        font-size: 0.77rem;
+        font-weight: 750;
+      }
+      .offline::before { width: 8px; height: 8px; border-radius: 99px; background: var(--accent); box-shadow: 0 0 14px var(--accent); content: ""; }
+
+      .recorder {
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--surface);
+        box-shadow: 0 30px 90px rgba(0, 0, 0, 0.32);
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px;
+        border-bottom: 1px solid var(--line);
+        background: rgba(28, 34, 38, 0.8);
+      }
+      .actions, .settings { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .action {
+        min-height: 38px;
+        padding: 8px 12px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        color: #d8e3dd;
+        background: rgba(198, 220, 208, 0.08);
+        font-size: 0.83rem;
+        font-weight: 760;
+        transition: transform 150ms ease, border-color 150ms ease, background 150ms ease;
+      }
+      .action:not(:disabled):hover { transform: translateY(-1px); border-color: rgba(218, 237, 228, 0.2); background: rgba(198, 220, 208, 0.15); }
+      .action--primary { color: var(--accent-ink); background: linear-gradient(135deg, #9cf0bd, #62d88f); box-shadow: 0 8px 25px rgba(64, 197, 119, 0.22); }
+      .action--danger { color: #ffe7eb; background: rgba(164, 38, 56, 0.42); }
+      .action--quiet { color: var(--muted); }
+      .option { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 0.76rem; font-weight: 700; }
+      .option input { accent-color: var(--accent); }
+      .option select { padding: 7px 25px 7px 8px; border: 1px solid var(--line); border-radius: 8px; color: #dfeae5; background: #151a1e; }
+
+      .stage { display: grid; grid-template-columns: minmax(0, 1fr) 230px; min-height: 425px; }
+      .preview-panel { min-width: 0; padding: 16px; }
+      .preview-frame {
+        position: relative;
+        display: grid;
+        min-height: 390px;
+        overflow: hidden;
+        place-items: center;
+        border: 1px solid rgba(218, 237, 228, 0.12);
+        border-radius: 13px;
+        background:
+          linear-gradient(145deg, rgba(43, 58, 65, 0.42), rgba(8, 11, 14, 0.9)),
+          repeating-linear-gradient(45deg, transparent 0 12px, rgba(255,255,255,0.015) 12px 13px);
+      }
+      video { display: block; width: 100%; max-height: 476px; background: #020303; object-fit: contain; }
+      .empty-preview { max-width: 27rem; padding: 25px; color: var(--muted); text-align: center; line-height: 1.55; }
+      .empty-preview strong { display: block; margin-bottom: 7px; color: #e6efe9; font-size: 1rem; }
+      .live-badge {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        display: none;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 9px;
+        border-radius: 999px;
+        color: #ffe7eb;
+        background: rgba(79, 11, 22, 0.78);
+        font-size: 0.72rem;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+      }
+      .live-badge::before { width: 7px; height: 7px; border-radius: 99px; background: var(--danger); box-shadow: 0 0 10px var(--danger); content: ""; }
+      .live-badge[data-active="true"] { display: inline-flex; }
+
+      .detail-panel { padding: 18px 16px; border-left: 1px solid var(--line); background: rgba(12, 15, 18, 0.38); }
+      .detail-panel h2 { margin: 0; font-size: 0.77rem; letter-spacing: 0.09em; text-transform: uppercase; }
+      .state { margin: 10px 0 18px; color: #e8f1ec; font-size: 0.9rem; font-weight: 720; line-height: 1.45; }
+      .state[data-state="recording"] { color: #ffabb6; }
+      .state[data-state="error"] { color: var(--warning); }
+      .metrics { display: grid; gap: 10px; margin: 0 0 18px; }
+      .metric { padding: 11px; border: 1px solid rgba(218, 237, 228, 0.09); border-radius: 10px; background: rgba(255,255,255,0.025); }
+      .metric dt { margin-bottom: 4px; color: #71827a; font-size: 0.67rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+      .metric dd { margin: 0; color: #e5eee9; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; }
+      .notice { margin: 0; padding: 11px; border: 1px solid rgba(255, 202, 115, 0.19); border-radius: 10px; color: #e4cc9f; background: rgba(98, 67, 19, 0.17); font-size: 0.76rem; line-height: 1.55; }
+      .notice strong { color: #ffe3a8; }
+
+      .footnote { display: flex; justify-content: space-between; gap: 16px; padding: 12px 15px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.75rem; line-height: 1.45; }
+      .footnote span:first-child { color: #a9eac0; }
+      kbd { padding: 2px 5px; border: 1px solid var(--line); border-bottom-color: rgba(218,237,228,0.28); border-radius: 5px; color: #dce8e1; font-family: inherit; font-size: 0.71rem; }
+
+      @media (max-width: 760px) {
+        .app { width: min(100% - 20px, 980px); padding-top: 20px; }
+        .hero, .controls, .footnote { align-items: flex-start; flex-direction: column; }
+        .stage { grid-template-columns: 1fr; }
+        .detail-panel { border-top: 1px solid var(--line); border-left: 0; }
+        .preview-frame { min-height: 260px; }
+      }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; } }
+    </style>
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <main class="app">
+      <header class="hero">
+        <div>
+          <span class="eyebrow">IHUB OFFICIAL PLUGIN</span>
+          <h1>屏幕录制</h1>
+          <p class="lede">点击开始后，浏览器才会打开系统共享选择器。录制数据只保存在当前页面内存中，完成后由你手动下载为 WebM。</p>
+        </div>
+        <div class="offline">本地处理 · WebM</div>
+      </header>
+
+      <section class="recorder" aria-label="屏幕录制器">
+        <div class="controls">
+          <div class="actions">
+            <button id="start" class="action action--primary" type="button">开始录制</button>
+            <button id="stop" class="action action--danger" type="button" disabled>停止</button>
+            <button id="download" class="action" type="button" disabled>下载 WebM</button>
+            <button id="discard" class="action action--quiet" type="button" disabled>丢弃录制</button>
+          </div>
+          <div class="settings" aria-label="录制选项">
+            <label class="option" for="frame-rate">帧率
+              <select id="frame-rate">
+                <option value="30" selected>30 fps</option>
+                <option value="60">60 fps</option>
+              </select>
+            </label>
+            <label class="option" for="include-system-audio"><input id="include-system-audio" type="checkbox" />系统音频（浏览器支持时）</label>
+            <label class="option" for="include-microphone"><input id="include-microphone" type="checkbox" />麦克风</label>
+          </div>
+        </div>
+
+        <div class="stage">
+          <section class="preview-panel" aria-label="录制预览">
+            <div class="preview-frame">
+              <video id="preview" muted playsinline aria-label="屏幕录制预览"></video>
+              <div id="empty-preview" class="empty-preview">
+                <strong>尚未开始录制</strong>
+                选择“开始录制”后，在系统共享选择器中选择屏幕、窗口或浏览器标签页。你可以随时停止，或在共享结束时自动收尾。
+              </div>
+              <span id="live-badge" class="live-badge" data-active="false">REC</span>
+            </div>
+          </section>
+
+          <aside class="detail-panel" aria-label="录制状态">
+            <h2>状态</h2>
+            <p id="recording-state" class="state" data-state="ready" aria-live="polite">准备就绪。尚未请求任何共享权限。</p>
+            <dl class="metrics">
+              <div class="metric"><dt>时长</dt><dd id="elapsed">00:00</dd></div>
+              <div class="metric"><dt>录制文件</dt><dd id="recording-size">尚无文件</dd></div>
+              <div class="metric"><dt>格式</dt><dd id="recording-format">WebM</dd></div>
+            </dl>
+            <p class="notice"><strong>需要知道：</strong>这是浏览器 MediaRecorder 录制。没有 FFmpeg、MP4 转码、原生 worker、后台录制或全局快捷键。</p>
+          </aside>
+        </div>
+
+        <footer class="footnote">
+          <span>仅在点击“开始录制”后请求显示器/麦克风权限；不上传、不联网。</span>
+          <span><kbd>Esc</kbd> 可在系统选择器中取消</span>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

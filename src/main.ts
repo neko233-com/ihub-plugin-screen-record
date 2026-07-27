@@ -1,6 +1,7 @@
 const PLUGIN_ID = "ihub-plugin-screen-record";
 const FRAME_REQUEST_CHANNEL = "ihub-plugin-bridge/v1";
 const FRAME_RESPONSE_CHANNEL = "ihub-host-bridge/v1";
+const FRAME_CALL_TIMEOUT_MS = 30_000;
 
 type StateTone = "ready" | "recording" | "error" | "success";
 
@@ -18,6 +19,11 @@ interface RecordingStreamBundle {
   audioContext: AudioContext | null;
 }
 
+interface CaptureFocusLease {
+  leaseId: string;
+  expiresInMs: number;
+}
+
 function requiredElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
   if (!element) {
@@ -28,6 +34,81 @@ function requiredElement<T extends HTMLElement>(id: string): T {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";
+}
+
+function callHost<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  if (window.parent === window) {
+    return Promise.reject(new Error("屏幕录制的前台焦点租约需要 iHub 桌面宿主。"));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const id = "screen-recorder-" + Date.now().toString(36) + "-" + (hostCallSequence++).toString(36);
+    let timeout: number | null = null;
+    const cleanup = () => {
+      if (timeout !== null) {
+        window.clearTimeout(timeout);
+      }
+      window.removeEventListener("message", onMessage);
+    };
+    const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.source !== window.parent || !isRecord(event.data)) {
+        return;
+      }
+      const response = event.data;
+      if (
+        response.channel !== FRAME_RESPONSE_CHANNEL
+        || response.type !== "response"
+        || response.id !== id
+      ) {
+        return;
+      }
+      cleanup();
+      if (response.ok === true) {
+        resolve(response.result as T);
+      } else {
+        reject(new Error(typeof response.error === "string" ? response.error : "iHub host call failed."));
+      }
+    };
+
+    timeout = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("iHub host call timed out."));
+    }, FRAME_CALL_TIMEOUT_MS);
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage(
+      {
+        channel: FRAME_REQUEST_CHANNEL,
+        type: "call",
+        id,
+        request: { pluginId: PLUGIN_ID, method, params },
+      },
+      "*",
+    );
+  });
+}
+
+async function acquireCaptureFocusLease(): Promise<CaptureFocusLease | null> {
+  // Browser-only previews can exercise the standard browser flow, but never
+  // pretend to have a native iHub focus lease.
+  if (window.parent === window) {
+    return null;
+  }
+  const lease = await callHost<unknown>("screenCapture.acquireFocusLease");
+  if (
+    !isRecord(lease)
+    || typeof lease.leaseId !== "string"
+    || lease.leaseId.length === 0
+    || typeof lease.expiresInMs !== "number"
+    || !Number.isFinite(lease.expiresInMs)
+    || lease.expiresInMs <= 0
+  ) {
+    throw new Error("iHub did not return a valid screen-capture focus lease.");
+  }
+  return { leaseId: lease.leaseId, expiresInMs: lease.expiresInMs };
+}
+
+async function releaseCaptureFocusLease(lease: CaptureFocusLease): Promise<void> {
+  await callHost<unknown>("screenCapture.releaseFocusLease", { leaseId: lease.leaseId }).catch(() => undefined);
 }
 
 const startButton = requiredElement<HTMLButtonElement>("start");
@@ -52,7 +133,7 @@ let timer: number | null = null;
 let startedAt = 0;
 let recordingUrl: string | null = null;
 let recordingBlob: Blob | null = null;
-let lifecycleSequence = 0;
+let hostCallSequence = 0;
 
 function setState(message: string, tone: StateTone = "ready"): void {
   state.textContent = message;
@@ -273,12 +354,23 @@ async function startRecording(): Promise<void> {
 
   try {
     const fps = Number(frameRate.value);
-    // This call is deliberately inside the click-driven handler. Nothing asks
-    // the browser for display capture during load, search, or command routing.
-    displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: fps } },
-      audio: includeSystemAudio.checked,
-    });
+    // Keep getDisplayMedia in the same synchronous Start-click turn. Awaiting
+    // the host round-trip first could discard Chromium's transient activation.
+    // The permissioned host lease is therefore requested in parallel and
+    // cleaned up after the display chooser resolves or rejects.
+    const focusLease = acquireCaptureFocusLease().catch(() => null);
+    try {
+      const displayStreamPromise = navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: fps } },
+        audio: includeSystemAudio.checked,
+      });
+      displayStream = await displayStreamPromise;
+    } finally {
+      const lease = await focusLease;
+      if (lease) {
+        await releaseCaptureFocusLease(lease);
+      }
+    }
     if (includeMicrophone.checked) {
       if (!navigator.mediaDevices.getUserMedia) {
         throw new Error("此 WebView 不支持麦克风采集。");
@@ -380,7 +472,7 @@ function callHostLifecycle(method: "lifecycle.ready" | "lifecycle.dispose"): voi
     {
       channel: FRAME_REQUEST_CHANNEL,
       type: "call",
-      id: `screen-recorder-${Date.now().toString(36)}-${(lifecycleSequence++).toString(36)}`,
+      id: `screen-recorder-${Date.now().toString(36)}-${(hostCallSequence++).toString(36)}`,
       request: { pluginId: PLUGIN_ID, method, params: {} },
     },
     "*",

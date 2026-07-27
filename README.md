@@ -1,34 +1,48 @@
 # iHub Screen Recorder
 
-这是一个可直接链接或导入的**自包含离线插件包**。它通过浏览器原生 `getDisplayMedia()` 请求用户选择屏幕、窗口或标签页，并使用 `MediaRecorder` 在当前 WebView 内存中生成 WebM；完成后由用户点击“下载 WebM”保存。
+一个可从 GitHub 直接导入的 iHub 官方 TypeScript 插件。它在用户点击后通过浏览器原生 `getDisplayMedia()` 请求屏幕、窗口或标签页共享，并用 `MediaRecorder` 仅在当前 WebView 内存中生成 WebM。
 
 ## 真实能力边界
 
-- 只有用户点击 **开始录制** 后才会请求显示器共享；如果勾选麦克风，才会在同一次用户操作中请求麦克风权限。
-- 可选系统音频取决于浏览器/WebView 与用户在共享选择器中的选择；麦克风与系统音频会尽力混成一个录音轨。
-- 点击停止、浏览器共享结束或录制轨道结束都会触发收尾。录制完成后可以本地预览、下载或丢弃。
-- 录制数据不上传，不使用网络、主机文件系统、剪贴板、原生 API、全局快捷键或后台服务。
+- 只有点击 **开始录制** 后才会请求显示器共享；在 iHub 桌面宿主内，插件会在系统共享选择器显示期间申请一个短时、按插件归属的前台焦点租约，并在 `getDisplayMedia()` 返回或失败后释放。勾选麦克风时，才会在同一次用户操作中请求麦克风权限。
+- 可选系统音频取决于 WebView 和系统共享选择器；麦克风与系统音频会尽力混成一个录音轨。
+- 停止、结束系统共享或录制轨道结束都会收尾。录制完成后由用户本地预览、下载或丢弃。
+- 录制数据不上传，不使用网络、主机文件系统、剪贴板、全局快捷键或后台服务。唯一的宿主权限是 `screenCapture`：它只允许上述短时焦点租约，不能提供原生捕获、文件写入或后台录制。
 
-它**不**包含 FFmpeg、MP4/H.264 转码、GIF 导出、原生屏幕捕获二进制、后台录制、系统级快捷键或自动上传。输出始终是浏览器生成的 WebM；兼容性由宿主 WebView 的 `getDisplayMedia` 和 `MediaRecorder` 实现决定。
+本插件 **不包含** FFmpeg、MP4/H.264 转码、GIF 导出、原生屏幕捕获二进制、后台录制、系统级快捷键或自动上传。输出始终是浏览器生成的 WebM；兼容性取决于宿主 WebView 的 `getDisplayMedia` 和 `MediaRecorder` 实现。
 
-## 包内容
+## 包结构
 
 ```text
-plugin.json       # v1 清单；没有 backend，也不请求 host 权限
-dist/index.html   # 已提交的离线界面与样式
-dist/main.js      # 已提交的无依赖浏览器脚本
-src/main.ts       # 对应的 TypeScript 源码，供审阅与后续构建
+plugin.json           # v1 清单；没有 backend，只声明短时 screenCapture 焦点租约
+src/index.html        # 审阅友好的静态离线界面源
+src/main.ts           # TypeScript 录制逻辑
+scripts/build.mjs     # 从 src/ 重建提交的 dist/ 发布物
+scripts/verify-dist.mjs
+dist/index.html       # 已提交、可被 iHub 直接加载的离线界面
+dist/main.js          # 已提交、无运行时依赖的浏览器 bundle
 README.md
 ```
 
-运行或 Git 导入时不需要、也不会执行 `npm install`、`pnpm install`、构建脚本、CDN 加载或安装钩子。`dist/` 是分发物，链接本地插件或复制到兼容 Git 仓库时必须保留。
+Git 导入和日常运行只读取 `plugin.json` 与已提交的 `dist/`，**不会**执行 `npm install`、`pnpm install`、构建脚本、CDN 加载或安装钩子。
+
+## 本地开发与可复现验证
+
+要求 Node.js 22+ 与 pnpm 11。依赖只在插件开发者本机安装；构建不访问网络。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run verify
+```
+
+`pnpm run build` 会先做严格 TypeScript 检查，再从 `src/` 重建 `dist/index.html` 和 `dist/main.js`。`pnpm run verify` 还会检查清单权限、离线 HTML 以及浏览器录制 API 是否都在发布物中。
 
 ## 使用
 
 1. 在 iHub 的插件中心中打开此插件，或通过 “Open Screen Recorder” 命令进入。
 2. 选择帧率和可选音频，再点击 **开始录制**。
-3. 在浏览器系统共享选择器中明确选择要录制的内容；取消选择不会启动录制。
+3. 在系统共享选择器中明确选择要录制的内容；取消选择不会启动录制。
 4. 点击 **停止**，或直接停止系统共享。
 5. 录制结束后点击 **下载 WebM**，或丢弃内存中的文件。
 
-发布或复制到独立 Git 仓库时，发布物必须仍包含本目录的已构建 `dist/` 文件，并在分发记录中填写可验证的提交和哈希；不要把这个包描述为含有 FFmpeg、MP4 转码或原生录屏能力。
+从插件中心导入 `neko233-com/ihub-plugin-screen-record@v1.0.1`，对应已发布的 [`v1.0.1`](https://github.com/neko233-com/ihub-plugin-screen-record/tree/v1.0.1) 源码标签。分发锁必须记录该标签解析出的提交和 SHA-256 值；不要将本插件描述为包含 FFmpeg、MP4 转码或原生录屏能力。
