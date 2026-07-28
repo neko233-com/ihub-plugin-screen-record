@@ -4,6 +4,16 @@ const FRAME_RESPONSE_CHANNEL = "ihub-host-bridge/v1";
 const FRAME_CALL_TIMEOUT_MS = 30_000;
 
 type StateTone = "ready" | "recording" | "error" | "success";
+type RecordingStopReason = "manual" | "duration-limit" | "size-limit" | "source-ended" | "error";
+
+/**
+ * MediaRecorder keeps every emitted chunk in the plugin WebView until the
+ * user chooses to download it. Bound that local buffer so a forgotten capture
+ * cannot consume the renderer indefinitely. Longer, transcoded, or
+ * background recordings belong in a separately reviewed native plugin.
+ */
+const MAX_RECORDING_DURATION_MS = 30 * 60 * 1_000;
+const MAX_RECORDING_BYTES = 512 * 1024 * 1024;
 
 interface RecordingSession {
   displayStream: MediaStream;
@@ -12,6 +22,8 @@ interface RecordingSession {
   audioContext: AudioContext | null;
   recorder: MediaRecorder;
   chunks: BlobPart[];
+  bytes: number;
+  stopReason: RecordingStopReason | null;
 }
 
 interface RecordingStreamBundle {
@@ -130,6 +142,7 @@ let session: RecordingSession | null = null;
 let isRequestingPermission = false;
 let isStopping = false;
 let timer: number | null = null;
+let durationLimitTimer: number | null = null;
 let startedAt = 0;
 let recordingUrl: string | null = null;
 let recordingBlob: Blob | null = null;
@@ -157,6 +170,21 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }
 
+function recordingStopMessage(reason: RecordingStopReason | null): string {
+  switch (reason) {
+    case "duration-limit":
+      return "已达到 30 分钟录制上限，已停止并保留本地 WebM 预览。";
+    case "size-limit":
+      return "已达到 512 MB 录制上限，已停止并保留本地 WebM 预览。";
+    case "source-ended":
+      return "系统共享已结束，录制已收尾。";
+    case "error":
+      return "录制器发生错误，已收尾可恢复的本地 WebM 数据。";
+    default:
+      return "录制已结束。文件仅在当前页面内存中，点击“下载 WebM”保存。";
+  }
+}
+
 function setLive(active: boolean): void {
   liveBadge.dataset.active = String(active);
 }
@@ -176,6 +204,13 @@ function stopTimer(): void {
   if (timer !== null) {
     window.clearInterval(timer);
     timer = null;
+  }
+}
+
+function clearDurationLimitTimer(): void {
+  if (durationLimitTimer !== null) {
+    window.clearTimeout(durationLimitTimer);
+    durationLimitTimer = null;
   }
 }
 
@@ -207,6 +242,7 @@ function clearPreview(): void {
 }
 
 function resetRecording(): void {
+  clearDurationLimitTimer();
   revokeRecordingUrl();
   recordingBlob = null;
   recordingSize.textContent = "尚无文件";
@@ -291,6 +327,7 @@ function finalizeRecording(current: RecordingSession): void {
     return;
   }
   stopTimer();
+  clearDurationLimitTimer();
   disposeSessionStreams(current);
   session = null;
   isStopping = false;
@@ -316,16 +353,21 @@ function finalizeRecording(current: RecordingSession): void {
   recordingSize.textContent = formatBytes(blob.size);
   recordingFormat.textContent = "WebM";
   void preview.play().catch(() => undefined);
-  setState("录制已结束。文件仅在当前页面内存中，点击“下载 WebM”保存。", "success");
+  setState(recordingStopMessage(current.stopReason), "success");
   updateControls();
 }
 
-function stopRecording(reason = "正在结束录制…"): void {
+function stopRecording(
+  message = "正在结束录制…",
+  reason: RecordingStopReason = "manual",
+): void {
   if (!session || isStopping) {
     return;
   }
   isStopping = true;
-  setState(reason, "recording");
+  session.stopReason ??= reason;
+  clearDurationLimitTimer();
+  setState(message, "recording");
   updateControls();
   if (session.recorder.state !== "inactive") {
     session.recorder.stop();
@@ -389,15 +431,25 @@ async function startRecording(): Promise<void> {
       audioContext,
       recorder,
       chunks: [],
+      bytes: 0,
+      stopReason: null,
     };
     recorder.addEventListener("dataavailable", (event) => {
       if (event.data.size > 0) {
         current?.chunks.push(event.data);
+        if (!current) {
+          return;
+        }
+        current.bytes += event.data.size;
+        recordingSize.textContent = `${formatBytes(current.bytes)} / ${formatBytes(MAX_RECORDING_BYTES)}`;
+        if (current.bytes >= MAX_RECORDING_BYTES) {
+          stopRecording("已达到 512 MB 上限，正在收尾录制…", "size-limit");
+        }
       }
     });
     recorder.addEventListener("error", () => {
       setState("录制器发生错误，正在尝试收尾已录制的数据。", "error");
-      stopRecording("录制器发生错误，正在收尾…");
+      stopRecording("录制器发生错误，正在收尾…", "error");
     });
     recorder.addEventListener("stop", () => {
       if (current) {
@@ -406,7 +458,7 @@ async function startRecording(): Promise<void> {
     }, { once: true });
     displayStream.getVideoTracks()[0]?.addEventListener(
       "ended",
-      () => stopRecording("共享已结束，正在完成录制…"),
+      () => stopRecording("共享已结束，正在完成录制…", "source-ended"),
       { once: true },
     );
 
@@ -416,8 +468,14 @@ async function startRecording(): Promise<void> {
     startedAt = Date.now();
     recorder.start(1_000);
     startTimer();
+    recordingSize.textContent = `0 B / ${formatBytes(MAX_RECORDING_BYTES)}`;
+    recordingFormat.textContent = "WebM · 自动停录 30 分钟";
+    durationLimitTimer = window.setTimeout(
+      () => stopRecording("已达到 30 分钟上限，正在收尾录制…", "duration-limit"),
+      MAX_RECORDING_DURATION_MS,
+    );
     setLive(true);
-    setState("正在录制。停止或结束系统共享后会自动收尾。", "recording");
+    setState("正在录制。最多 30 分钟或 512 MB；达到任一上限会自动收尾。", "recording");
   } catch (error) {
     if (current && session === current) {
       session = null;
@@ -500,6 +558,7 @@ downloadButton.addEventListener("click", downloadRecording);
 discardButton.addEventListener("click", discardRecording);
 window.addEventListener("pagehide", () => {
   stopTimer();
+  clearDurationLimitTimer();
   if (session) {
     disposeSessionStreams(session);
     session = null;
