@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFile(resolve(projectRoot, relativePath), "utf8");
 const manifest = JSON.parse(await read("plugin.json"));
+const packageMetadata = JSON.parse(await read("package.json"));
+const readme = await read("README.md");
 const source = await read("src/main.ts");
 const html = await read("dist/index.html");
 const main = await read("dist/main.js");
@@ -13,9 +15,23 @@ const main = await read("dist/main.js");
 if (
   manifest.entry?.frontend !== "dist/index.html"
   || manifest.permissions?.screenCapture !== true
-  || Object.keys(manifest.permissions).length !== 1
+  || manifest.permissions?.microphone !== true
+  || Object.keys(manifest.permissions).length !== 2
 ) {
-  throw new Error("Manifest must expose only the local dist frontend and the explicit screenCapture lease permission.");
+  throw new Error("Manifest must expose only the local dist frontend and the independent screenCapture and microphone permissions.");
+}
+if (packageMetadata.version !== manifest.version) {
+  throw new Error("package.json and plugin.json versions must match.");
+}
+for (const requiredExplanation of [
+  "`screenCapture` 与 `microphone` 是两个彼此独立",
+  "只向当前可见插件 Surface 委派的浏览器权限",
+  "`getUserMedia({ audio: true })`",
+  "不授权隐藏 Surface、后台任务或原生进程静默采集",
+]) {
+  if (!readme.includes(requiredExplanation)) {
+    throw new Error("README is missing the microphone visibility boundary: " + requiredExplanation);
+  }
 }
 for (const requiredMarkup of ['id="start"', 'id="stop"', 'id="download"', 'id="discard"', 'src="./main.js"']) {
   if (!html.includes(requiredMarkup)) {
@@ -32,6 +48,7 @@ if (leaseRequestAt < 0 || displayRequestAt < leaseRequestAt || /await\s+acquireC
 }
 for (const requiredApi of [
   "getDisplayMedia",
+  "getUserMedia",
   "MediaRecorder",
   "downloadRecording",
   "screenCapture.acquireFocusLease",

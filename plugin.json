@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "id": "ihub-plugin-screen-record",
   "name": "Screen Recorder",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "A self-contained local WebM screen recorder that asks for display consent only after you click Start and bounds each in-memory recording to 30 minutes or 512 MB.",
   "author": "iHub",
   "license": "MIT",
@@ -22,6 +22,7 @@
     ]
   },
   "permissions": {
-    "screenCapture": true
+    "screenCapture": true,
+    "microphone": true
   }
 }
